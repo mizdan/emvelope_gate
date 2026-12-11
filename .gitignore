@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+
+# Plugin build output
+plugin/build/
+plugin/JUCE/

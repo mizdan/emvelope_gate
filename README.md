@@ -31,3 +31,7 @@ On Linux, sounddevice needs PortAudio (`sudo apt install libportaudio2`).
 - **Mapping plot:** drag up/down for curvature, mouse wheel for linear/exponential blend.
 
 If you hear dropouts, set `LATENCY = "high"` at the top of the file.
+
+## Plugin
+
+[`plugin/`](plugin/) holds a VST3 version of the gate for live guitar, built with JUCE.
