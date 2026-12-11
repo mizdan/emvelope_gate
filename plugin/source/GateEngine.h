@@ -168,6 +168,7 @@ public:
 
     double getEnvelope()  const noexcept { return std::min (envelope, 1.0); }
     double getFrequency() const noexcept { return frequency; }
+    double getTempo()     const noexcept { return bpm; }
 
     /** Envelope (0..1) -> gate frequency. blend: 0 = linear, 1 = exponential. */
     static double mapFrequency (double env, const Parameters& p) noexcept
@@ -176,6 +177,21 @@ public:
         const double exponential = p.minHz * std::pow (p.maxHz / p.minHz, u);
         const double linear = p.minHz + (p.maxHz - p.minHz) * u;
         return linear + p.blend * (exponential - linear);
+    }
+
+    /** The straight division nearest hz, as log2 (cycles per beat): 0 = 1/4,
+        1 = 1/8, 2 = 1/16, -2 = one bar of 4/4. Never faster than the ceiling. */
+    static int nearestDivision (double hz, double tempo) noexcept
+    {
+        const double beatHz = tempo / 60.0;
+        const int highest = static_cast<int> (std::floor (std::log2 (syncCeilingHz / beatHz)));
+        return std::clamp (static_cast<int> (std::lround (std::log2 (hz / beatHz))),
+                           std::min (-4, highest), highest);
+    }
+
+    static double divisionFrequency (int division, double tempo) noexcept
+    {
+        return tempo / 60.0 * std::exp2 (division);
     }
 
 private:
@@ -243,10 +259,8 @@ private:
             startDeclick (gridDeclickSeconds);
     }
 
-    /** Picks the straight division nearest the mapped frequency. division is
-        log2 (cycles per beat): 0 = 1/4, 1 = 1/8, 2 = 1/16, -2 = one bar of 4/4.
-        Hysteresis stops envelope ripple from flickering between two steps.
-    */
+    /** Follows the mapped frequency from division to division. Hysteresis stops envelope
+        ripple from flickering between two steps. */
     void updateDivision() noexcept
     {
         const double ceiling = syncCeilingHz * (onGrid ? 1.03 : 1.0 / 1.03);
@@ -257,17 +271,14 @@ private:
         if (! onGrid)
             return;
 
-        const double beatHz = bpm / 60.0;
-        const int highest = static_cast<int> (std::floor (std::log2 (syncCeilingHz / beatHz)));
-        const double position = std::log2 (rampTo / beatHz);
+        const int nearest = nearestDivision (rampTo, bpm);
+        const double distance = std::abs (std::log2 (rampTo * 60.0 / bpm) - division);
 
-        if (! wasOnGrid || std::abs (position - division) > 0.6)
-            division = static_cast<int> (std::lround (position));
-
-        division = std::clamp (division, std::min (-4, highest), highest);
+        if (! wasOnGrid || distance > 0.6 || divisionFrequency (division, bpm) > syncCeilingHz)
+            division = nearest;
     }
 
-    double gridFrequency() const noexcept { return bpm / 60.0 * std::exp2 (division); }
+    double gridFrequency() const noexcept { return divisionFrequency (division, bpm); }
 
     Parameters parameters;
     double sampleRate = 44100.0;

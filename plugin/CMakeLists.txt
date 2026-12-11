@@ -32,6 +32,9 @@ juce_generate_juce_header(EnvelopeGate)
 target_sources(EnvelopeGate PRIVATE
     source/PluginProcessor.cpp
     source/PluginProcessor.h
+    source/PluginEditor.cpp
+    source/PluginEditor.h
+    source/Presets.h
     source/GateEngine.h
     source/AttackDetector.h
 )
@@ -68,6 +71,21 @@ if (GATE_BUILD_TESTS)
     )
 
     target_compile_definitions(EnvelopeGateTest PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        GATE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    )
+
+    # Renders the editor to a PNG so the interface can be reviewed without a DAW.
+    juce_add_console_app(EnvelopeGateRender PRODUCT_NAME "EnvelopeGateRender")
+    juce_generate_juce_header(EnvelopeGateRender)
+    target_sources(EnvelopeGateRender PRIVATE tests/render_ui.cpp)
+    target_compile_features(EnvelopeGateRender PRIVATE cxx_std_17)
+    target_link_libraries(EnvelopeGateRender PRIVATE
+        EnvelopeGate
+        juce::juce_audio_utils
+    )
+    target_compile_definitions(EnvelopeGateRender PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         GATE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests"

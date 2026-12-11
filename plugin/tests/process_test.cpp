@@ -3,7 +3,9 @@
 //
 //   EnvelopeGateTest [guitar.wav]     the recording is optional
 
+#include "../source/PluginEditor.h"
 #include "../source/PluginProcessor.h"
+#include "../source/Presets.h"
 
 #include <cstdio>
 #include <functional>
@@ -410,6 +412,98 @@ void testRobustness()
     check (a.getLatencySamples() == 0, "reports zero latency");
 }
 
+void testPresets()
+{
+    std::printf ("\npresets:\n");
+
+    EnvelopeGateProcessor processor;
+    auto& state = processor.getValueTreeState();
+    check (presets::findActive (state) == 0, "a new instance shows Default");
+
+    setParam (processor, "source", 1.0f);
+    bool allMatch = true;
+
+    for (size_t i = 0; i < presets::all().size(); ++i)
+    {
+        presets::load (state, presets::all()[i]);
+        allMatch = allMatch && presets::findActive (state) == (int) i;
+
+        for (const auto& [id, value] : presets::all()[i].values)
+            allMatch = allMatch && presets::controlledParameters().contains (id)
+                                && std::abs (*state.getRawParameterValue (id) - value) < 1.0e-3f * juce::jmax (1.0f, value);
+    }
+
+    check (allMatch, juce::String ((int) presets::all().size()) + " presets load their exact values");
+    check (*state.getRawParameterValue ("source") > 0.5f, "presets leave the envelope source alone");
+
+    presets::load (state, presets::all()[1]);
+    setParam (processor, "duty", 0.3f);
+    juce::MemoryBlock saved;
+    processor.getStateInformation (saved);
+    EnvelopeGateProcessor restored;
+    restored.setStateInformation (saved.getData(), (int) saved.getSize());
+    check (presets::findActive (restored.getValueTreeState()) == -1
+               && presets::findLastLoaded (restored.getValueTreeState()) == 1, "an edited preset keeps its name in the project");
+}
+
+juce::MouseEvent mouse (juce::Component& target, juce::Point<float> position, juce::Point<float> down,
+                        juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier)
+{
+    const auto now = juce::Time::getCurrentTime();
+    return { juce::Desktop::getInstance().getMainMouseSource(), position, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+             &target, &target, now, down, now, 1, position != down };
+}
+
+void testEditor()
+{
+    std::printf ("\neditor:\n");
+
+    EnvelopeGateProcessor processor;
+    auto& state = processor.getValueTreeState();
+    processor.setRateAndBufferSizeDetails (44100.0, 512);
+    processor.prepareToPlay (44100.0, 512);
+
+    juce::AudioBuffer<float> block (4, 512);
+    juce::MidiBuffer midi;
+    block.clear();
+
+    for (int i = 0; i < 400; ++i)       // long enough to overflow the queue with no editor
+        processor.processBlock (block, midi);
+
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+        auto& panel = dynamic_cast<EnvelopeGateEditor&> (*editor).getPanel();
+        ScopeFrame frame;
+        check (! processor.scopeQueue.pop (frame), "opening the editor discards stale graph data");
+        processor.processBlock (block, midi);
+        check (processor.scopeQueue.pop (frame), "graph data flows again");
+
+        auto& plot = panel.getMappingPlot();
+        plot.mouseDown (mouse (plot, { 100, 100 }, { 100, 100 }));
+        plot.mouseDrag (mouse (plot, { 100, 150 }, { 100, 100 }));
+        plot.mouseUp (mouse (plot, { 100, 150 }, { 100, 100 }));
+        check (std::abs (*state.getRawParameterValue ("curve") - std::exp (0.5f)) < 0.01f, "dragging the plot bends the curve");
+        plot.mouseDown (mouse (plot, { 100, 100 }, { 100, 100 }, juce::ModifierKeys::rightButtonModifier));
+        check (std::abs (*state.getRawParameterValue ("curve") - 1.0f) < 0.001f, "right-click resets it");
+
+        auto& selector = panel.getPresetSelector();
+        selector.mouseDown (mouse (selector, { 290, 10 }, { 290, 10 }));
+        check (presets::findActive (state) == 1, "next arrow loads the second preset");
+        selector.mouseDown (mouse (selector, { 5, 10 }, { 5, 10 }));
+        selector.mouseDown (mouse (selector, { 5, 10 }, { 5, 10 }));
+        check (presets::findActive (state) == (int) presets::all().size() - 1, "previous arrow wraps around");
+
+        editor->setSize (590, 290);
+        panel.refresh();
+        check (editor->createComponentSnapshot (editor->getLocalBounds()).isValid(), "draws at half size");
+    }
+
+    auto* minimum = state.getParameter ("minFreq");
+    check (std::abs (minimum->convertFrom0to1 (minimum->getValueForText ("29.71 Hz")) - 29.71f) < 0.001f
+               && std::abs (state.getParameter ("duty")->getValueForText ("65%")
+                            - state.getParameter ("duty")->convertTo0to1 (0.65f)) < 0.001f, "typed values are read back");
+}
+
 void testRecording (const juce::File& file)
 {
     std::printf ("\nrecording %s:\n", file.getFileName().toRawUTF8());
@@ -495,6 +589,8 @@ int main (int argc, char** argv)
     testSidechain();
     testSync();
     testRobustness();
+    testPresets();
+    testEditor();
 
     if (argc > 1)
         testRecording (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));

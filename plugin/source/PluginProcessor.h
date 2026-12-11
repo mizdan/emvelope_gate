@@ -5,6 +5,48 @@
 #include "AttackDetector.h"
 #include "GateEngine.h"
 
+/** What happened during a few samples of audio, for the editor's graphs. */
+struct ScopeFrame
+{
+    float inputLow = 0.0f, inputHigh = 0.0f;
+    float outputLow = 0.0f, outputHigh = 0.0f;
+    float gain = 0.0f;
+    float envelope = 0.0f;
+    float frequency = 1.0f;
+};
+
+/** Lock-free queue from the audio thread to the editor. When nobody reads it,
+    it fills up and new frames are dropped. */
+class ScopeQueue
+{
+public:
+    void push (const ScopeFrame& frame) noexcept
+    {
+        const auto scope = fifo.write (1);
+
+        if (scope.blockSize1 > 0)
+            frames[(size_t) scope.startIndex1] = frame;
+        else if (scope.blockSize2 > 0)
+            frames[(size_t) scope.startIndex2] = frame;
+    }
+
+    bool pop (ScopeFrame& frame) noexcept
+    {
+        const auto scope = fifo.read (1);
+
+        if (scope.blockSize1 + scope.blockSize2 == 0)
+            return false;
+
+        frame = frames[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)];
+        return true;
+    }
+
+private:
+    static constexpr int capacity = 8192;
+    juce::AbstractFifo fifo { capacity };
+    std::array<ScopeFrame, capacity> frames {};
+};
+
 /**
     Envelope-controlled gate. The envelope and the pick detector listen to
     either the main input or the sidechain; the gate always acts on the main
@@ -44,7 +86,17 @@ public:
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
     juce::AudioProcessorValueTreeState& getValueTreeState() { return parameters; }
 
+    gate::GateEngine::Parameters readGateParameters() const;
+
+    // The host may leave the sidechain bus disabled; the input is used then.
+    bool isUsingSidechain() const   { return *sourceParam > 0.5f && getChannelCountOfBus (true, 1) > 0; }
+    bool isSidechainMissing() const { return *sourceParam > 0.5f && getChannelCountOfBus (true, 1) == 0; }
+
+    static constexpr double scopeFrameRate = 5512.5;    // 8 samples at 44.1 kHz
+
     // Written by the audio thread, for the editor and the tests.
+    ScopeQueue scopeQueue;
+    std::atomic<float> meterTempo { 120.0f };
     std::atomic<float> meterEnvelope { 0.0f };
     std::atomic<float> meterFrequency { 0.0f };
     std::atomic<int>   attackCount { 0 };
@@ -52,7 +104,6 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    gate::GateEngine::Parameters readGateParameters() const;
     eg::AttackDetector::Parameters readDetectorParameters() const;
     void updateTransport();
 
@@ -61,6 +112,9 @@ private:
     gate::GateEngine engine;
     eg::AttackDetector detector;
     juce::SmoothedValue<float> outputGain;
+
+    ScopeFrame scopeFrame;
+    int scopeFrameLength = 8, scopeCount = 0;
 
     std::atomic<float>* minParam         = nullptr;
     std::atomic<float>* maxParam         = nullptr;

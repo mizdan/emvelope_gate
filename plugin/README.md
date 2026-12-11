@@ -6,7 +6,17 @@ latency. The DSP is a port of the Python prototype in
 [`../envelope_gate.py`](../envelope_gate.py), without its string synth and
 distortion.
 
-The interface is JUCE's generic parameter list for now.
+## Interface
+
+- **Sliders:** drag, or scroll for fine steps. Right-click resets; double-click
+  the value to type one.
+- **Mapping plot:** drag up/down for curvature, scroll for the linear/exponential
+  blend, right-click to reset both. The green dot is where you are playing now.
+  With Tempo Sync on, the curve shows the divisions as steps.
+- **Pick lamp:** flashes on every detected pick. Use it to set Pick Threshold.
+- **Presets:** arrows step through them, the name opens the list, and a star
+  marks one you have changed. They leave Envelope Source, Pick Threshold and
+  Output alone, but do set Env Sensitivity. They live in `source/Presets.h`.
 
 ## Using it
 
@@ -50,7 +60,10 @@ cmake --build build -j
 ./build/EnvelopeGateTest_artefacts/Release/EnvelopeGateTest [clean_guitar.wav]
 ```
 
-They compare the gate with the prototype's output sample by sample, and cover
+`EnvelopeGateRender out.png [width] [preset=Name] [id=value ...]`, built with
+the tests, draws the interface to an image without a DAW.
+
+The tests compare the gate with the prototype's output sample by sample, and cover
 sync, sidechain, bus layouts, block sizes and sample rates. Given a recording,
 they also check that the gate is open on every detected pick. After changing
 the prototype's DSP, rebuild the reference with `python tests/make_reference.py`.

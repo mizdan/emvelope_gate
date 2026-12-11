@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
 
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -136,6 +137,9 @@ void EnvelopeGateProcessor::prepareToPlay (double sampleRate, int)
     engine.prepare (sampleRate);
 
     const bool bypassed = bypassParam->getValue() > 0.5f;
+    scopeFrameLength = juce::jmax (1, juce::roundToInt (sampleRate / scopeFrameRate));
+    scopeCount = 0;
+
     outputGain.reset (sampleRate, 0.02);
     outputGain.setCurrentAndTargetValue (bypassed ? 1.0f : juce::Decibels::decibelsToGain (outputParam->load()));
 }
@@ -197,8 +201,7 @@ void EnvelopeGateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     auto sidechain = getBusBuffer (buffer, true, 1);
 
     // With no sidechain bus, listen to the input rather than to silence.
-    const bool useSidechain = *sourceParam > 0.5f && sidechain.getNumChannels() > 0;
-    const auto& control = useSidechain ? sidechain : main;
+    const auto& control = isUsingSidechain() ? sidechain : main;
 
     const int mainChannels = main.getNumChannels();
     const int controlChannels = control.getNumChannels();
@@ -223,21 +226,47 @@ void EnvelopeGateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         const bool attack = detector.processSample (mono / juce::jmax (1, controlChannels));
         attacks += attack ? 1 : 0;
 
-        const float gain = static_cast<float> (engine.nextGain (level, attack)) * outputGain.getNextValue();
+        const float engineGain = static_cast<float> (engine.nextGain (level, attack));
+        const float gain = engineGain * outputGain.getNextValue();
+
+        const float input = mainChannels > 0 ? main.getSample (0, i) : 0.0f;
 
         for (int ch = 0; ch < mainChannels; ++ch)
             main.getWritePointer (ch)[i] *= gain;
+
+        const float output = input * gain;
+
+        if (scopeCount == 0)
+        {
+            scopeFrame.inputLow = scopeFrame.inputHigh = input;
+            scopeFrame.outputLow = scopeFrame.outputHigh = output;
+        }
+
+        scopeFrame.inputLow   = juce::jmin (scopeFrame.inputLow, input);
+        scopeFrame.inputHigh  = juce::jmax (scopeFrame.inputHigh, input);
+        scopeFrame.outputLow  = juce::jmin (scopeFrame.outputLow, output);
+        scopeFrame.outputHigh = juce::jmax (scopeFrame.outputHigh, output);
+
+        if (++scopeCount >= scopeFrameLength)
+        {
+            scopeCount = 0;
+            scopeFrame.gain = engineGain;
+            scopeFrame.envelope = static_cast<float> (engine.getEnvelope());
+            scopeFrame.frequency = static_cast<float> (engine.getFrequency());
+            scopeQueue.push (scopeFrame);
+        }
     }
 
     meterEnvelope.store (static_cast<float> (engine.getEnvelope()), std::memory_order_relaxed);
     meterFrequency.store (static_cast<float> (engine.getFrequency()), std::memory_order_relaxed);
+    meterTempo.store (static_cast<float> (engine.getTempo()), std::memory_order_relaxed);
     attackCount.fetch_add (attacks, std::memory_order_relaxed);
 }
 
 //==============================================================================
 juce::AudioProcessorEditor* EnvelopeGateProcessor::createEditor()
 {
-    return new juce::GenericAudioProcessorEditor (*this);
+    return new EnvelopeGateEditor (*this);
 }
 
 void EnvelopeGateProcessor::getStateInformation (juce::MemoryBlock& destData)
