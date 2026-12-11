@@ -2,7 +2,7 @@
 """
 Envelope Gate - inverted envelope-controlled gating on a Karplus-Strong guitar.
 
-    pip install pygame numpy scipy sounddevice
+    pip install -r requirements.txt
     python envelope_gate.py
 
 Signal chain
@@ -14,7 +14,7 @@ As the note decays the envelope falls and the gate speeds up into audio-rate
 (ring-mod-like) metallic modulation.
 
 Keys: SPACE pluck | 1/2/3 note/power/chug | LEFT/RIGHT root | I invert
-      D dist bypass | G gate bypass | L loop | ESC quit
+      D dist bypass | G gate bypass | L loop | P next preset | ESC quit
 Mouse: drag sliders, right-click resets, wheel = fine adjust.
        Mapping plot: drag up/down = curvature, wheel = lin/exp blend.
 """
@@ -37,12 +37,21 @@ BLOCK = 512          # audio block size (frames)
 LATENCY = "low"      # try "high" or e.g. 0.05 if you hear dropouts
 CTRL = 16            # envelope follower runs once per CTRL samples
 FADE = 441           # 10 ms fade-out of a ringing voice on retrigger
+HOLD_MIN, HOLD_MAX = 0.025, 0.1  # s the gate stays open on a pluck (+ 3x env attack)
 SCOPE = 4096         # samples shown in the oscillator / output scopes
 HIST = 360           # blocks of envelope / frequency history (~4 s)
 F_AX_LO, F_AX_HI = 0.1, 1000.0
 
 NOTE_NAMES = ["E", "F", "F#", "G", "G#", "A", "A#", "B", "C", "C#", "D", "D#"]
 MODES = ["Note", "Power", "Chug"]
+
+# Slider values per preset; sliders not listed go back to their default.
+PRESETS = {
+    "Default": {},
+    "Growl": dict(fmin=29.71, fmax=45.9, sens=6.08, attack=6.9, release=30, blend=0.83,
+                  curve=0.38, duty=0.65, depth=0.89, smooth=0.11, gain=36, tone=0.47,
+                  sustain=3.6, pick=0.86, volume=0.53),
+}
 
 
 def root_name(i):
@@ -138,6 +147,8 @@ class Engine:
         self.next_buf = None     # pre-rendered next loop iteration
         self.env = 0.0
         self.phase = 0.0
+        self.hold = 0            # samples left with the gate held open after a pluck
+        self.onset = None        # sample offset of a pluck inside the current block
         self.last_f = 1.0
         self.cur_f = 1.0
         self.error = None
@@ -161,6 +172,7 @@ class Engine:
 
     def _synth(self, n):
         out = np.zeros(n, np.float32)
+        self.onset = None
         buf, self.pending = self.pending, None
         if buf is not None:
             for v in self.voices:
@@ -175,6 +187,8 @@ class Engine:
             if d >= n:
                 v.delay = d - n
                 continue
+            if v.main and v.pos == 0:
+                self.onset = d
             m = min(n - d, len(v.buf) - v.pos)
             seg = v.buf[v.pos:v.pos + m]
             if v.fade is not None:
@@ -188,8 +202,10 @@ class Engine:
             if v.pos >= len(v.buf):
                 v.done = True
                 # seamless loop: start the pre-rendered buffer on the exact sample
-                if v.main and self.p["loop"] and self.next_buf is not None:
-                    self.voices.append(Voice(self.next_buf, delay=d + m))
+                # (local copy: the UI thread may clear next_buf at any moment)
+                nxt = self.next_buf
+                if v.main and self.p["loop"] and nxt is not None:
+                    self.voices.append(Voice(nxt, delay=d + m))
                     self.next_buf = None
         self.voices = [v for v in self.voices if not v.done]
         return out
@@ -222,10 +238,24 @@ class Engine:
 
         # ---- square oscillator, continuous phase accumulator ----
         inc = f / SR
-        ph = self.phase + np.cumsum(inc)
+        d = p["duty"]
+        step = inc.copy()
+        if self.onset is not None:
+            # A pluck restarts the cycle mid-open and holds it there until the
+            # envelope has risen. Without the hold, the fast cycles during the
+            # rise leave the gate at a random phase that can mute the pick.
+            o = self.onset
+            self.hold = int(min(HOLD_MAX, HOLD_MIN + 3e-3 * p["attack"]) * SR)
+            step[o] = 0.5 * d - self.phase - step[:o].sum()
+            held = min(self.hold, n - o)
+            step[o + 1:o + held] = 0.0
+        else:
+            held = min(self.hold, n)
+            step[:held] = 0.0
+        self.hold -= held
+        ph = self.phase + np.cumsum(step)
         self.phase = float(ph[-1] % 1.0)
         ph %= 1.0
-        d = p["duty"]
         # signed phase distance to the nearest edge -> trapezoid with edge width w.
         # w never drops below 2 samples, which keeps hard edges from aliasing badly.
         s = np.where(ph < d, np.minimum(ph, d - ph), -np.minimum(ph - d, 1.0 - ph))
@@ -409,6 +439,9 @@ class App:
             Button((bx, by + 108, 146, 28), "Dist bypass [D]", lambda: p["dist_bypass"], tog("dist_bypass")),
             Button((bx + 150, by + 108, 146, 28), "Gate bypass [G]", lambda: p["gate_bypass"], tog("gate_bypass")),
         ]
+        self.buttons += [Button((bx + i * 150, by + 144, 146, 28), name,
+                                (lambda n=name: self.preset_active(n)),
+                                (lambda n=name: self.load_preset(n))) for i, name in enumerate(PRESETS)]
 
         self.stream = None
         self.audio_msg = "audio: sounddevice " + ("missing" if sd is None else "ok")
@@ -450,6 +483,21 @@ class App:
         self.root = r % 25
         self.pluck()
 
+    def preset_active(self, name):
+        vals = PRESETS[name]
+        return all(math.isclose(s.val, vals.get(s.key, s.default)) for s in self.sliders)
+
+    def load_preset(self, name):
+        for s in self.sliders:
+            s.val = PRESETS[name].get(s.key, s.default)
+            self.slider_changed(s)
+        self.pluck()
+
+    def next_preset(self):
+        names = list(PRESETS)
+        cur = next((i for i, n in enumerate(names) if self.preset_active(n)), -1)
+        self.load_preset(names[(cur + 1) % len(names)])
+
     def slider_changed(self, s):
         self.eng.p[s.key] = s.val
         if s.key in ("sustain", "pick"):
@@ -480,6 +528,8 @@ class App:
                 p["gate_bypass"] = not p["gate_bypass"]
             elif k == pygame.K_l:
                 p["loop"] = not p["loop"]
+            elif k == pygame.K_p:
+                self.next_preset()
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button in (1, 3):
             for s in self.sliders:
                 if s.hit(ev.pos):
@@ -580,8 +630,8 @@ class App:
              f"{'(gate bypassed)' if p['gate_bypass'] else 'x gate depth %.0f%%' % (p['depth'] * 100)} -> out", TEXT),
             (f"{MODES[self.mode]} on {root_name(self.root)}   loop {'on' if p['loop'] else 'off'}   "
              f"{self.audio_msg}" + (f"   ERR {e.error}" if e.error else ""), DIM),
-            ("SPACE pluck  1/2/3 mode  </> root  I invert  D dist  G gate  L loop  "
-             "right-click: reset  wheel: fine", DIM),
+            ("SPACE pluck  1/2/3 mode  </> root  I inv  D dist  G gate  L loop  P preset  "
+             "r-click reset  wheel fine", DIM),
         ]
         for i, (t, c) in enumerate(lines):
             scr.blit(font.render(t, True, c), (x0, y0 + i * 19))
