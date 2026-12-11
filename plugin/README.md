@@ -52,6 +52,12 @@ cmake --build build -j
 cp -r build/EnvelopeGate_artefacts/Release/VST3/EnvelopeGate.vst3 ~/.vst3/
 ```
 
+### Windows
+
+GitHub Actions builds and tests the Windows x64 plugin on every push that
+touches `plugin/`. Download `EnvelopeGate-VST3-Windows` from the run's page
+under Actions and follow its `INSTALL.txt`.
+
 ## Tests
 
 ```

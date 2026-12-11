@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Link the MSVC runtime statically, so Windows users need no extra install.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 project(EnvelopeGate VERSION 0.1.0)
 
 # Point at an existing JUCE checkout, or vendor one inside this directory.

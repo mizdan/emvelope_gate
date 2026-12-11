@@ -1,0 +1,77 @@
+name: Build Windows VST3
+
+on:
+  push:
+    paths:
+      - plugin/**
+      - .github/workflows/build-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces a build still running.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # JUCE is not vendored in this repo; the build takes it via -DJUCE_DIR.
+      # Pinned to the version the plugin was developed against, so a new JUCE
+      # release cannot silently change the output.
+      - name: Check out JUCE
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 8.0.12
+          path: JUCE
+
+      - name: Configure
+        run: >
+          cmake -B build -S plugin -A x64
+          -DJUCE_DIR="$(cygpath -m "$GITHUB_WORKSPACE")/JUCE"
+          -DGATE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      # Checks the Windows build against the same Python reference as Linux.
+      - name: Test
+        run: ./build/EnvelopeGateTest_artefacts/Release/EnvelopeGateTest.exe
+
+      # Stage the bundle on its own, away from the .lib/.exp byproducts MSVC
+      # leaves beside it. The INSTALL note also pins the artifact root: with the
+      # bundle alone, upload-artifact would flatten the EnvelopeGate.vst3 folder.
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          cp -r build/EnvelopeGate_artefacts/Release/VST3/EnvelopeGate.vst3 dist/
+          cat > dist/INSTALL.txt <<'TXT'
+          EnvelopeGate - VST3, Windows x64
+
+          Copy the EnvelopeGate.vst3 folder (all of it, it is a bundle) to:
+
+              C:\Program Files\Common Files\VST3\
+
+          then rescan plugins in your DAW.
+          TXT
+          find dist -type f | sort
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: EnvelopeGate-VST3-Windows
+          path: dist/
+          if-no-files-found: error
